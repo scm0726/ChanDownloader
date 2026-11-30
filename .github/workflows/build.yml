@@ -2832,4 +2832,3 @@ jobs:
         with:
           name: ChanDownloader-apk
           path: app/build/outputs/apk/debug/app-debug.apk
-```[cite: 25]
