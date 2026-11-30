@@ -739,11 +739,11 @@ jobs:
               private const val SAVE_FOLDER = "ChanDownloader"
 
               val BEST_VIDEO = DlOption(
-                  label = "최고화질 MP4",
-                  args = listOf(
-                      "-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
-                      "--merge-output-format", "mp4"
-                  ),
+                  label = "최고화질 (원본 형식 유지)",
+                  // 가능한 경우 최고 화질 영상과 최고 음성을 결합하고,
+                  // 분리 스트림이 없으면 영상+음성이 포함된 최고 포맷으로 대체합니다.
+                  // MP4만 우선 선택해 더 높은 WebM 등의 화질을 놓치지 않도록 확장자 제한을 제거합니다.
+                  args = listOf("-f", "bv*+ba/b"),
                   audio = false
               )
 
@@ -929,6 +929,50 @@ jobs:
                   save()
               }
 
+              // 서버가 HTML 오류 페이지 등을 반환했는데도 .mp4로 저장되는 상황을 방지합니다.
+              private fun validateDownloadedMedia(file: File): String? {
+                  if (!file.exists() || !file.isFile || file.length() < 16L) {
+                      return "다운로드 파일이 비어 있거나 너무 작습니다."
+                  }
+                  val head = ByteArray(512)
+                  val count = runCatching {
+                      file.inputStream().use { input ->
+                          var total = 0
+                          while (total < head.size) {
+                              val n = input.read(head, total, head.size - total)
+                              if (n <= 0) break
+                              total += n
+                          }
+                          total
+                      }
+                  }.getOrDefault(-1)
+                  if (count <= 0) return "다운로드 파일을 읽을 수 없습니다."
+                  val bytes = head.copyOf(count)
+                  val textHead = String(bytes, Charsets.UTF_8).trimStart().lowercase()
+                  if (textHead.startsWith("<!doctype html") || textHead.startsWith("<html") ||
+                      textHead.startsWith("<head") || textHead.startsWith("{\"error\"") ||
+                      textHead.startsWith("{\"message\"")) {
+                      return "영상 대신 웹페이지 또는 오류 응답이 저장됐습니다. 파일을 저장하지 않았습니다."
+                  }
+                  val ext = file.extension.lowercase()
+                  val isFtyp = count >= 8 && String(bytes.copyOfRange(4, 8), Charsets.US_ASCII) == "ftyp"
+                  val isEbml = count >= 4 && bytes[0] == 0x1A.toByte() && bytes[1] == 0x45.toByte() &&
+                      bytes[2] == 0xDF.toByte() && bytes[3] == 0xA3.toByte()
+                  val isOgg = count >= 4 && String(bytes.copyOfRange(0, 4), Charsets.US_ASCII) == "OggS"
+                  val isMp3 = (count >= 3 && String(bytes.copyOfRange(0, 3), Charsets.US_ASCII) == "ID3") ||
+                      (count >= 2 && bytes[0] == 0xFF.toByte() && (bytes[1].toInt() and 0xE0) == 0xE0)
+                  val isTs = count >= 1 && bytes[0] == 0x47.toByte() && file.length() >= 188L
+                  return when (ext) {
+                      "mp4", "m4a", "m4v", "mov", "3gp" -> if (!isFtyp) "MP4 계열 파일 헤더가 올바르지 않습니다. 손상 파일 저장을 중단했습니다." else null
+                      "mkv", "webm" -> if (!isEbml) "MKV/WebM 파일 헤더가 올바르지 않습니다. 손상 파일 저장을 중단했습니다." else null
+                      "ogg", "ogv" -> if (!isOgg) "Ogg 파일 헤더가 올바르지 않습니다." else null
+                      "mp3" -> if (!isMp3) "MP3 파일 헤더가 올바르지 않습니다." else null
+                      "ts" -> if (!isTs) "TS 영상 데이터가 확인되지 않습니다." else null
+                      "m3u8", "mpd", "html", "htm" -> "재생 파일이 아닌 재생목록 또는 웹페이지가 반환됐습니다. 저장하지 않았습니다."
+                      else -> null
+                  }
+              }
+
               private suspend fun run(
                   task: Task,
                   option: DlOption,
@@ -1108,6 +1152,12 @@ jobs:
 
                       if (outFile == null) {
                           fail(task.id, "받은 파일이 없어요. 지원하지 않는 링크일 수 있어요.")
+                          return
+                      }
+
+                      val validationError = validateDownloadedMedia(outFile)
+                      if (validationError != null) {
+                          fail(task.id, validationError)
                           return
                       }
 
