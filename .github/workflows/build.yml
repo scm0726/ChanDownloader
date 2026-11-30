@@ -60,8 +60,8 @@ jobs:
                   applicationId = "com.chan.downloader"
                   minSdk = 24
                   targetSdk = 35
-                  versionCode = 10
-                  versionName = "1.4.8"
+                  versionCode = 12
+                  versionName = "1.4.10"
 
                   ndk {
                       abiFilters += "arm64-v8a"
@@ -1013,44 +1013,66 @@ jobs:
                           }
                       }
 
-                      fun resolveRealStreamIfNeeded(targetUrl: String, refUrl: String): String {
-                          val low = targetUrl.lowercase()
+                      val resolvedUrl: String = run {
+                          val low = task.url.lowercase()
                           if (low.contains(".m3u8") || low.contains(".mpd") || low.contains(".mp4") || low.contains(".webm")) {
-                              return targetUrl
-                          }
-                          // cast/embed/플레이어 URL인 경우 내부 HTML/스크립트에서 실제 m3u8 / mp4 주소 추출 시도
-                          return try {
-                              val conn = (java.net.URL(targetUrl).openConnection() as java.net.HttpURLConnection).apply {
-                                  requestMethod = "GET"
-                                  instanceFollowRedirects = true
-                                  connectTimeout = 4000
-                                  readTimeout = 4000
-                                  if (refUrl.isNotBlank()) setRequestProperty("Referer", refUrl)
-                                  setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+                              task.url
+                          } else {
+                              try {
+                                  val refUrl = sniffed?.referer ?: referer
+                                  val conn = (java.net.URL(task.url).openConnection() as java.net.HttpURLConnection).apply {
+                                      requestMethod = "GET"
+                                      instanceFollowRedirects = true
+                                      connectTimeout = 4000
+                                      readTimeout = 4000
+                                      if (refUrl.isNotBlank()) setRequestProperty("Referer", refUrl)
+                                      setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+                                  }
+                                  val body = conn.inputStream.bufferedReader().use { it.readText() }
+                                  conn.disconnect()
+                                  val m3u8Match = Regex("https?://[^\"\'\s<>]+\\.m3u8[^\"\'\s<>]*", RegexOption.IGNORE_CASE).find(body)
+                                  val mp4Match = Regex("https?://[^\"\'\s<>]+\\.mp4[^\"\'\s<>]*", RegexOption.IGNORE_CASE).find(body)
+                                  (m3u8Match ?: mp4Match)?.value?.replace("\\/", "/") ?: task.url
+                              } catch (_: Exception) {
+                                  task.url
                               }
-                              val body = conn.inputStream.bufferedReader().use { it.readText() }
-                              conn.disconnect()
-                              val m3u8Match = Regex("""https?://[^"'\s<>\\]+\.m3u8[^"'\s<>\\]*""", RegexOption.IGNORE_CASE).find(body)
-                              if (m3u8Match != null) return m3u8Match.value.replace("\/", "/")
-                              val mp4Match = Regex("""https?://[^"'\s<>\\]+\.mp4[^"'\s<>\\]*""", RegexOption.IGNORE_CASE).find(body)
-                              if (mp4Match != null) return mp4Match.value.replace("\/", "/")
-                              targetUrl
-                          } catch (_: Exception) {
-                              targetUrl
                           }
                       }
 
-                      val resolvedUrl = resolveRealStreamIfNeeded(task.url, sniffed?.referer ?: referer)
-
                       fun buildResolvedRequest(useFastAria2: Boolean): YoutubeDLRequest {
-                          val req = buildRequest(useFastAria2)
-                          if (resolvedUrl != task.url) {
-                              return YoutubeDLRequest(resolvedUrl).apply {
-                                  val origCmds = req.buildCommand().drop(1)
-                                  addCommands(origCmds)
+                          val effectiveReferer = when {
+                              sniffed != null && sniffed.referer.isNotBlank() -> sniffed.referer
+                              referer.isNotBlank() -> referer
+                              else -> ""
+                          }
+                          val effectiveOrigin = sniffed?.origin?.takeIf { it.isNotBlank() }
+                              ?: if (effectiveReferer.isNotBlank()) StreamSniffer.extractOrigin(effectiveReferer) else ""
+                          val effectiveUa = sniffed?.userAgent.orEmpty()
+
+                          return YoutubeDLRequest(resolvedUrl).apply {
+                              addOption("-o", "${tempDir.absolutePath}/%(title).80B [%(id)s].%(ext)s")
+                              addOption("--no-mtime")
+                              addOption("--no-playlist")
+                              addOption("--no-check-certificates")
+                              addOption("--retries", "10")
+                              addOption("--fragment-retries", "10")
+                              addOption("--concurrent-fragments", "4")
+                              if (effectiveReferer.isNotBlank()) addOption("--referer", effectiveReferer)
+                              if (effectiveOrigin.isNotBlank()) addOption("--add-header", "Origin:$effectiveOrigin")
+                              if (effectiveUa.isNotBlank()) addOption("--user-agent", effectiveUa)
+                              if (cookieFile != null && cookieFile.exists() && cookieFile.length() > 30) {
+                                  addOption("--cookies", cookieFile.absolutePath)
+                              }
+                              option.args.forEach { addOption(it) }
+                              if (useFastAria2) {
+                                  val ariaArgs = StringBuilder("-x 16 -s 16 -k 1M --file-allocation=none")
+                                  if (effectiveReferer.isNotBlank()) ariaArgs.append(" --header=Referer:$effectiveReferer")
+                                  if (effectiveOrigin.isNotBlank()) ariaArgs.append(" --header=Origin:$effectiveOrigin")
+                                  if (effectiveUa.isNotBlank()) ariaArgs.append(" --user-agent=$effectiveUa")
+                                  addOption("--downloader", "aria2c")
+                                  addOption("--downloader-args", "aria2c:$ariaArgs")
                               }
                           }
-                          return req
                       }
 
                       try {
@@ -2778,7 +2800,7 @@ jobs:
           EOF_CHAN
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           java-version: '17'
           distribution: 'temurin'
