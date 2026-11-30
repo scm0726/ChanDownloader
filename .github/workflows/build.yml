@@ -60,8 +60,8 @@ jobs:
                   applicationId = "com.chan.downloader"
                   minSdk = 24
                   targetSdk = 35
-                  versionCode = 7
-                  versionName = "1.4.5"
+                  versionCode = 8
+                  versionName = "1.4.6"
 
                   ndk {
                       abiFilters += "arm64-v8a"
@@ -355,42 +355,44 @@ jobs:
                   }
 
                   if (suspectKeywordRegex.containsMatchIn(reqUrl) && checkedUrls.putIfAbsent(reqUrl, true) == null) {
-                      try {
-                          val conn = (URL(reqUrl).openConnection() as HttpURLConnection).apply {
-                              requestMethod = "GET"
-                              instanceFollowRedirects = true
-                              connectTimeout = 2500
-                              readTimeout = 2500
-                              setRequestProperty("Range", "bytes=0-511")
-                              setRequestProperty("Referer", referer)
-                              if (origin.isNotBlank()) setRequestProperty("Origin", origin)
-                              setRequestProperty("User-Agent", ua)
-                              if (cookie.isNotEmpty()) setRequestProperty("Cookie", cookie)
-                          }
-                          val ct = conn.contentType?.lowercase().orEmpty()
-                          val headBytes = runCatching {
-                              conn.inputStream.use { inp ->
-                                  val buf = ByteArray(512)
-                                  val n = inp.read(buf)
-                                  if (n > 0) buf.copyOf(n) else ByteArray(0)
+                      // WebView shouldInterceptRequest 스레드를 블로킹하지 않도록 비동기 스레드에서 검사
+                      Thread {
+                          try {
+                              val conn = (URL(reqUrl).openConnection() as HttpURLConnection).apply {
+                                  requestMethod = "GET"
+                                  instanceFollowRedirects = true
+                                  connectTimeout = 1800
+                                  readTimeout = 1800
+                                  setRequestProperty("Range", "bytes=0-255")
+                                  setRequestProperty("Referer", referer)
+                                  if (origin.isNotBlank()) setRequestProperty("Origin", origin)
+                                  setRequestProperty("User-Agent", ua)
                               }
-                          }.getOrDefault(ByteArray(0))
-                          conn.disconnect()
+                              val ct = conn.contentType?.lowercase().orEmpty()
+                              val headBytes = runCatching {
+                                  conn.inputStream.use { inp ->
+                                      val buf = ByteArray(256)
+                                      val n = inp.read(buf)
+                                      if (n > 0) buf.copyOf(n) else ByteArray(0)
+                                  }
+                              }.getOrDefault(ByteArray(0))
+                              conn.disconnect()
 
-                          val headText = String(headBytes, Charsets.ISO_8859_1)
-                          val isHls = ct.contains("mpegurl") || headText.contains("#EXTM3U")
-                          val isDash = ct.contains("dash+xml") || headText.contains("<MPD")
-                          val isMp4 = ct.startsWith("video/") || headText.contains("ftyp")
+                              val headText = String(headBytes, Charsets.ISO_8859_1)
+                              val isHls = ct.contains("mpegurl") || headText.contains("#EXTM3U")
+                              val isDash = ct.contains("dash+xml") || headText.contains("<MPD")
+                              val isMp4 = ct.startsWith("video/") || headText.contains("ftyp")
 
-                          if (isHls || isDash || isMp4) {
-                              save(
-                                  pageUrl = pageUrl.ifBlank { referer },
-                                  stream = SniffedStream(reqUrl, referer, origin, ua, cookie, ct)
-                              )
-                              onDetected?.invoke(reqUrl)
+                              if (isHls || isDash || isMp4) {
+                                  save(
+                                      pageUrl = pageUrl.ifBlank { referer },
+                                      stream = SniffedStream(reqUrl, referer, origin, ua, cookie, ct)
+                                  )
+                                  onDetected?.invoke(reqUrl)
+                              }
+                          } catch (_: Exception) {
                           }
-                      } catch (_: Exception) {
-                      }
+                      }.start()
                   }
               }
 
