@@ -60,8 +60,8 @@ jobs:
                   applicationId = "com.chan.downloader"
                   minSdk = 24
                   targetSdk = 35
-                  versionCode = 9
-                  versionName = "1.4.7"
+                  versionCode = 10
+                  versionName = "1.4.8"
 
                   ndk {
                       abiFilters += "arm64-v8a"
@@ -1013,13 +1013,53 @@ jobs:
                           }
                       }
 
+                      fun resolveRealStreamIfNeeded(targetUrl: String, refUrl: String): String {
+                          val low = targetUrl.lowercase()
+                          if (low.contains(".m3u8") || low.contains(".mpd") || low.contains(".mp4") || low.contains(".webm")) {
+                              return targetUrl
+                          }
+                          // cast/embed/플레이어 URL인 경우 내부 HTML/스크립트에서 실제 m3u8 / mp4 주소 추출 시도
+                          return try {
+                              val conn = (java.net.URL(targetUrl).openConnection() as java.net.HttpURLConnection).apply {
+                                  requestMethod = "GET"
+                                  instanceFollowRedirects = true
+                                  connectTimeout = 4000
+                                  readTimeout = 4000
+                                  if (refUrl.isNotBlank()) setRequestProperty("Referer", refUrl)
+                                  setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+                              }
+                              val body = conn.inputStream.bufferedReader().use { it.readText() }
+                              conn.disconnect()
+                              val m3u8Match = Regex("""https?://[^"'\s<>\\]+\.m3u8[^"'\s<>\\]*""", RegexOption.IGNORE_CASE).find(body)
+                              if (m3u8Match != null) return m3u8Match.value.replace("\/", "/")
+                              val mp4Match = Regex("""https?://[^"'\s<>\\]+\.mp4[^"'\s<>\\]*""", RegexOption.IGNORE_CASE).find(body)
+                              if (mp4Match != null) return mp4Match.value.replace("\/", "/")
+                              targetUrl
+                          } catch (_: Exception) {
+                              targetUrl
+                          }
+                      }
+
+                      val resolvedUrl = resolveRealStreamIfNeeded(task.url, sniffed?.referer ?: referer)
+
+                      fun buildResolvedRequest(useFastAria2: Boolean): YoutubeDLRequest {
+                          val req = buildRequest(useFastAria2)
+                          if (resolvedUrl != task.url) {
+                              return YoutubeDLRequest(resolvedUrl).apply {
+                                  val origCmds = req.buildCommand().drop(1)
+                                  addCommands(origCmds)
+                              }
+                          }
+                          return req
+                      }
+
                       try {
-                          YoutubeDL.getInstance().execute(buildRequest(getFastMode()), task.id, callback)
+                          YoutubeDL.getInstance().execute(buildResolvedRequest(getFastMode()), task.id, callback)
                       } catch (e: Exception) {
                           if (e is CancellationException || e is YoutubeDL.CanceledException) throw e
                           if (getFastMode()) {
                               update(task.id) { it.copy(message = "일반 모드로 다시 시도 중...") }
-                              YoutubeDL.getInstance().execute(buildRequest(false), task.id, callback)
+                              YoutubeDL.getInstance().execute(buildResolvedRequest(false), task.id, callback)
                           } else {
                               throw e
                           }
@@ -1278,7 +1318,22 @@ jobs:
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-                  setContentView(buildUi())
+                  val uiView = buildUi()
+                  setContentView(uiView)
+                  androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(uiView) { v, insets ->
+                      val sysBars = insets.getInsets(
+                          androidx.core.view.WindowInsetsCompat.Type.statusBars() or
+                              androidx.core.view.WindowInsetsCompat.Type.displayCutout()
+                      )
+                      val navBars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.navigationBars())
+                      v.setPadding(
+                          sysBars.left,
+                          sysBars.top + dp(6),
+                          sysBars.right,
+                          navBars.bottom
+                      )
+                      insets
+                  }
 
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                       if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
@@ -2163,7 +2218,17 @@ jobs:
                   items.add("🔍 이 페이지 분석해서 받기 (추천)")
                   items.add("⚡ 최고화질 바로")
                   items.add("🎵 MP3 바로")
-                  val recentStreams = combined.takeLast(6).reversed()
+                  val recentStreams = combined.reversed()
+                      .sortedByDescending { u ->
+                          val l = u.lowercase()
+                          when {
+                              l.contains(".m3u8") || l.contains(".mpd") -> 3
+                              l.contains(".mp4") || l.contains(".webm") -> 2
+                              l.contains("/cast") || l.contains("/embed") -> 0
+                              else -> 1
+                          }
+                      }
+                      .take(6)
                   recentStreams.forEachIndexed { idx, sUrl ->
                       val short = sUrl.substringAfter("://").take(45)
                       items.add("🎯 감지된 영상 ${idx + 1}: $short")
