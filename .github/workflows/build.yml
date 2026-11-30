@@ -60,8 +60,8 @@ jobs:
                   applicationId = "com.chan.downloader"
                   minSdk = 24
                   targetSdk = 35
-                  versionCode = 12
-                  versionName = "1.4.10"
+                  versionCode = 13
+                  versionName = "1.4.11"
 
                   ndk {
                       abiFilters += "arm64-v8a"
@@ -355,7 +355,6 @@ jobs:
                   }
 
                   if (suspectKeywordRegex.containsMatchIn(reqUrl) && checkedUrls.putIfAbsent(reqUrl, true) == null) {
-                      // WebView shouldInterceptRequest 스레드를 블로킹하지 않도록 비동기 스레드에서 검사
                       Thread {
                           try {
                               val conn = (URL(reqUrl).openConnection() as HttpURLConnection).apply {
@@ -1030,9 +1029,24 @@ jobs:
                                   }
                                   val body = conn.inputStream.bufferedReader().use { it.readText() }
                                   conn.disconnect()
-                                  val m3u8Match = Regex("https?://[^\"\'\s<>]+\\.m3u8[^\"\'\s<>]*", RegexOption.IGNORE_CASE).find(body)
-                                  val mp4Match = Regex("https?://[^\"\'\s<>]+\\.mp4[^\"\'\s<>]*", RegexOption.IGNORE_CASE).find(body)
-                                  (m3u8Match ?: mp4Match)?.value?.replace("\\/", "/") ?: task.url
+                                  val m3u8Idx = body.indexOf(".m3u8", ignoreCase = true)
+                                  val mp4Idx = body.indexOf(".mp4", ignoreCase = true)
+                                  val hitIdx = if (m3u8Idx >= 0) m3u8Idx else mp4Idx
+                                  if (hitIdx >= 0) {
+                                      val extLen = if (m3u8Idx >= 0) 5 else 4
+                                      val startHttp = body.lastIndexOf("http", hitIdx)
+                                      if (startHttp >= 0) {
+                                          var endIdx = hitIdx + extLen
+                                          while (endIdx < body.length && body[endIdx] !in listOf('"', '\'', '<', '>', ' ', '\n', '\r')) {
+                                              endIdx++
+                                          }
+                                          body.substring(startHttp, endIdx).replace("\\/", "/")
+                                      } else {
+                                          task.url
+                                      }
+                                  } else {
+                                      task.url
+                                  }
                               } catch (_: Exception) {
                                   task.url
                               }
@@ -2818,3 +2832,9 @@ jobs:
         with:
           name: ChanDownloader-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+```[cite: 25]
+
+### 적용 순서
+1. 위 코드 블록 오른쪽 위의 **복사** 아이콘을 누릅니다.
+2. GitHub 저장소에서 `.github/workflows/build.yml` 파일을 열고 **연필 아이콘(편집)**을 누른 뒤 기존 내용을 모두 지우고 붙여넣습니다.
+3. **Commit changes**를 눌러 저장하면 **Actions** 탭에서 `v1.4.11 (build 13)` 빌드가 자동 실행됩니다.[cite: 25]
