@@ -60,8 +60,8 @@ jobs:
                   applicationId = "com.chan.downloader"
                   minSdk = 24
                   targetSdk = 35
-                  versionCode = 8
-                  versionName = "1.4.6"
+                  versionCode = 9
+                  versionName = "1.4.7"
 
                   ndk {
                       abiFilters += "arm64-v8a"
@@ -1232,8 +1232,11 @@ jobs:
                   var pendingUrl: String = ""
                   val detected: LinkedHashSet<String> = LinkedHashSet()
 
+                  @Volatile
+                  var currentUrl: String = ""
+
                   val url: String
-                      get() = web.url?.takeIf { it.isNotBlank() } ?: pendingUrl
+                      get() = currentUrl.ifBlank { pendingUrl }
 
                   val label: String
                       get() = if (home) "홈" else (web.title?.takeIf { it.isNotBlank() } ?: url.ifBlank { "새 탭" })
@@ -1977,6 +1980,7 @@ jobs:
                           tab.home = false
                           if (!url.isNullOrBlank()) {
                               tab.pendingUrl = url
+                              tab.currentUrl = url
                               StreamSniffer.clearPage(url)
                           }
                           tab.detected.clear()
@@ -1985,9 +1989,6 @@ jobs:
                               tab.web.visibility = View.VISIBLE
                               addressBar.setText(url.orEmpty())
                               updateFab()
-                          }
-                          if (view != null) {
-                              StreamSniffer.injectHookScript(view)
                           }
                       }
 
@@ -2002,6 +2003,7 @@ jobs:
                           super.doUpdateVisitedHistory(view, url, isReload)
                           if (!url.isNullOrBlank()) {
                               tab.pendingUrl = url
+                              tab.currentUrl = url
                               if (isCurrent()) addressBar.setText(url)
                           }
                       }
@@ -2021,22 +2023,41 @@ jobs:
                           view: WebView?,
                           request: WebResourceRequest?
                       ): WebResourceResponse? {
-                          val reqUrl = request?.url?.toString()
-                          if (!reqUrl.isNullOrBlank() && request != null) {
-                              StreamSniffer.inspectRequest(tab.url, cachedUa, request) { detectedUrl ->
-                                  tab.detected.add(detectedUrl)
-                                  runOnUiThread {
-                                      if (isCurrent()) updateFab()
+                          try {
+                              val reqUrl = request?.url?.toString()
+                              if (!reqUrl.isNullOrBlank() && request != null) {
+                                  val pageRef = tab.url
+                                  StreamSniffer.inspectRequest(pageRef, cachedUa, request) { detectedUrl ->
+                                      tab.detected.add(detectedUrl)
+                                      runOnUiThread {
+                                          if (isCurrent()) updateFab()
+                                      }
+                                  }
+                                  if (mediaRegex.containsMatchIn(reqUrl) && !reqUrl.lowercase().endsWith(".ts")) {
+                                      tab.detected.add(reqUrl)
+                                      runOnUiThread {
+                                          if (isCurrent()) updateFab()
+                                      }
                                   }
                               }
-                              if (mediaRegex.containsMatchIn(reqUrl) && !reqUrl.lowercase().endsWith(".ts")) {
-                                  tab.detected.add(reqUrl)
-                                  runOnUiThread {
-                                      if (isCurrent()) updateFab()
-                                  }
-                              }
+                          } catch (_: Throwable) {
                           }
                           return super.shouldInterceptRequest(view, request)
+                      }
+
+                      override fun onRenderProcessGone(
+                          view: WebView?,
+                          detail: android.webkit.RenderProcessGoneDetail?
+                      ): Boolean {
+                          runOnUiThread {
+                              showHome()
+                              Toast.makeText(
+                                  this@MainActivity,
+                                  "웹페이지가 무거워 브라우저를 홈으로 초기화했어요.",
+                                  Toast.LENGTH_SHORT
+                              ).show()
+                          }
+                          return true
                       }
                   }
 
@@ -2081,6 +2102,7 @@ jobs:
                   val t = curTab()
                   t.home = true
                   t.pendingUrl = ""
+                  t.currentUrl = ""
                   t.detected.clear()
                   t.web.stopLoading()
                   t.web.visibility = View.GONE
@@ -2102,6 +2124,7 @@ jobs:
                   val t = curTab()
                   t.home = false
                   t.pendingUrl = target
+                  t.currentUrl = target
                   homeView.visibility = View.GONE
                   t.web.visibility = View.VISIBLE
                   addressBar.setText(target)
